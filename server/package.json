@@ -1,0 +1,23 @@
+{
+  "name": "invoice-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nodemon server.js"
+  },
+  "dependencies": {
+    "openai": "^4.77.0",
+    "@napi-rs/canvas": "^0.1.65",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "mongoose": "^8.8.1",
+    "multer": "^2.0.0",
+    "pdf-parse": "^1.1.1",
+    "pdfjs-dist": "^4.8.69",
+    "tesseract.js": "^5.1.1",
+    "nodemon": "^3.1.9"
+    
+  }
+}

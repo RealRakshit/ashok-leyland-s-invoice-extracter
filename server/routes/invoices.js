@@ -257,21 +257,47 @@ function cleanInvoiceNumber(value) {
     .trim()
     .replace(/^[#:\-\s]+/, "")
     .replace(/\s+/g, "")
-    .replace(/[,;|]+$/g, "");
+    .replace(/[,;|]+$/g, "")
+    .replace(/^[.,/\\_-]+|[.,/\\_-]+$/g, "");
 
   if (!cleaned) return null;
   if (cleaned.length < 2 || cleaned.length > 40) return null;
   if (!/[A-Za-z0-9]/.test(cleaned)) return null;
+  if (!/\d/.test(cleaned)) return null;
   if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/.test(cleaned)) return null;
-  if (/^(?:gstin|gst|pan|date|tax|invoice|no|number)$/i.test(cleaned)) return null;
+  if (/^(?:gstin|gst|pan|date|tax|invoice|inv|bill|no|number|ref|reference|id|document|doc|voucher|serial)$/i.test(cleaned)) {
+    return null;
+  }
+  if (/^\d{10,15}$/.test(cleaned)) return null;
+  if (/^[A-Z]{5}\d{4}[A-Z]$/i.test(cleaned)) return null;
 
   return cleaned;
+}
+
+function findInvoiceNumberCandidate(fragment) {
+  const source = String(fragment || "");
+  const tokenRe = /[A-Z0-9][A-Z0-9/_.,-]{1,39}/gi;
+
+  for (const match of source.matchAll(tokenRe)) {
+    const candidate = cleanInvoiceNumber(match[0]);
+    if (!candidate) continue;
+
+    const start = match.index ?? 0;
+    const local = source.slice(Math.max(0, start - 35), start + match[0].length + 35);
+    if (/\b(?:e-?\s*way|eway|way\s*bill|gstin|gst|pan|amount|total|taxable|phone|mobile|email|state|code)\b/i.test(local)) {
+      continue;
+    }
+
+    return candidate;
+  }
+
+  return null;
 }
 
 function extractInvoiceNumberFromText(fullText) {
   const text = String(fullText || "");
   const labelRe =
-    /\b(?:tax\s*invoice\s*(?:no|number|#)?|invoice\s*(?:no|number|#)|inv\s*(?:no|number|#)|bill\s*(?:no|number|#)|document\s*(?:no|number|#)|doc\s*(?:no|number|#)|voucher\s*(?:no|number|#))\b/i;
+    /\b(?:(?:tax\s*)?invoice|inv\.?|bill|document|doc|voucher|serial|reference|ref)\s*(?:no\.?|number|#|id)\b/i;
 
   const lines = text.split(/\n+/);
   for (let i = 0; i < lines.length; i += 1) {
@@ -280,32 +306,133 @@ function extractInvoiceNumberFromText(fullText) {
     if (!labelMatch) continue;
 
     const afterLabel = line.slice((labelMatch.index ?? 0) + labelMatch[0].length);
-    const sameLine = afterLabel.match(/[:#\-\s]*([A-Z0-9][A-Z0-9/_.,-]{1,39})/i);
-    const sameLineValue = cleanInvoiceNumber(sameLine?.[1]);
+    const sameLineValue = findInvoiceNumberCandidate(afterLabel.replace(/^[:#\-\s]+/, ""));
     if (sameLineValue) return sameLineValue;
 
-    const nextLineValue = cleanInvoiceNumber(
-      lines
-        .slice(i + 1, i + 3)
-        .join(" ")
-        .match(/\b([A-Z0-9][A-Z0-9/_.,-]{1,39})\b/i)?.[1]
-    );
+    const nextLineValue = findInvoiceNumberCandidate(lines.slice(i + 1, i + 3).join(" "));
     if (nextLineValue) return nextLineValue;
   }
 
   const looseMatch = text.match(
-    /\b(?:invoice|inv|bill)\s*(?:no|number|#)\s*[:#\-\s]+([A-Z0-9][A-Z0-9/_.,-]{1,39})/i
+    /\b(?:invoice|inv\.?|bill|document|doc|voucher|serial|reference|ref)\s*(?:no\.?|number|#|id)\s*[:#\-\s]+([A-Z0-9][A-Z0-9/_.,-]{1,39})/i
   );
 
   return cleanInvoiceNumber(looseMatch?.[1]);
 }
 
+const KNOWN_BUYER_GSTINS = new Set(["05AAACA4651L1ZS"]);
+const BUYER_GSTIN_CONTEXT =
+  /\b(?:buyer|bill\s*to|billed\s*to|consignee|customer|ship\s*to|recipient|receiver|client|party\s*details)\b/i;
+const VENDOR_GSTIN_CONTEXT =
+  /\b(?:vendor|supplier|seller|sold\s*by|from|company|taxpayer|proprietor|manufacturer|service\s*provider)\b/i;
+
+function normalizeGstin(value) {
+  if (value == null || value === "") return null;
+
+  const cleaned = String(value)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+
+  return /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(cleaned)
+    ? cleaned
+    : null;
+}
+
+function extractGstinCandidatesFromText(fullText) {
+  const text = String(fullText || "");
+  const candidates = new Map();
+  const gstinRe = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/gi;
+
+  for (const match of text.matchAll(gstinRe)) {
+    const value = normalizeGstin(match[0]);
+    if (!value) continue;
+
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const nearby = text.slice(Math.max(0, start - 140), Math.min(text.length, end + 140));
+    const existing = candidates.get(value) || {
+      value,
+      buyerScore: 0,
+      vendorScore: 0,
+    };
+
+    if (BUYER_GSTIN_CONTEXT.test(nearby)) existing.buyerScore += 2;
+    if (VENDOR_GSTIN_CONTEXT.test(nearby)) existing.vendorScore += 2;
+    if (KNOWN_BUYER_GSTINS.has(value)) existing.buyerScore += 5;
+
+    candidates.set(value, existing);
+  }
+
+  return [...candidates.values()];
+}
+
+function assignGstinsFromText(extracted, fullText) {
+  const candidates = extractGstinCandidatesFromText(fullText);
+  const values = candidates.map(({ value }) => value);
+  const modelVendor = normalizeGstin(extracted?.vendor_gstin);
+  const modelBuyer = normalizeGstin(extracted?.buyer_gstin);
+
+  if (!values.length) {
+    return {
+      vendor_gstin: modelVendor,
+      buyer_gstin: modelBuyer && modelBuyer !== modelVendor ? modelBuyer : null,
+    };
+  }
+
+  let buyer =
+    candidates.find(({ value }) => KNOWN_BUYER_GSTINS.has(value))?.value ??
+    candidates
+      .filter(({ buyerScore, vendorScore }) => buyerScore > vendorScore)
+      .sort((a, b) => b.buyerScore - a.buyerScore)[0]?.value ??
+    (modelBuyer && values.includes(modelBuyer) ? modelBuyer : null);
+
+  let vendor =
+    candidates
+      .filter(({ value, vendorScore, buyerScore }) => value !== buyer && vendorScore > buyerScore)
+      .sort((a, b) => b.vendorScore - a.vendorScore)[0]?.value ??
+    (modelVendor && values.includes(modelVendor) && modelVendor !== buyer ? modelVendor : null);
+
+  if (values.length === 1) {
+    const only = candidates[0];
+    return KNOWN_BUYER_GSTINS.has(only.value) || only.buyerScore > only.vendorScore
+      ? { vendor_gstin: null, buyer_gstin: values[0] }
+      : { vendor_gstin: values[0], buyer_gstin: null };
+  }
+
+  if (!vendor && buyer) {
+    vendor = candidates
+      .filter(({ value }) => value !== buyer)
+      .sort((a, b) => b.vendorScore - a.vendorScore)[0]?.value ?? null;
+  }
+
+  if (!buyer && vendor) {
+    buyer = candidates
+      .filter(({ value }) => value !== vendor)
+      .sort((a, b) => b.buyerScore - a.buyerScore)[0]?.value ?? null;
+  }
+
+  if (!buyer && !vendor && values.length === 2) {
+    vendor = values[0];
+    buyer = values[1];
+  }
+
+  return {
+    vendor_gstin: vendor,
+    buyer_gstin: buyer && buyer !== vendor ? buyer : null,
+  };
+}
+
 function normalizeIdentityFields(extracted, fullText) {
+  const gstins = assignGstinsFromText(extracted, fullText);
+
   return {
     ...extracted,
     invoice_number:
-      cleanInvoiceNumber(extracted?.invoice_number) ??
-      extractInvoiceNumberFromText(fullText),
+      extractInvoiceNumberFromText(fullText) ??
+      cleanInvoiceNumber(extracted?.invoice_number),
+    vendor_gstin: gstins.vendor_gstin,
+    buyer_gstin: gstins.buyer_gstin,
   };
 }
 
@@ -922,7 +1049,7 @@ ${ocrText}
         .replace(/\u00a0/g, " ")
         .replace(/\n{3,}/g, "\n\n")
         .trim()
-        .slice(0, 12000);
+        .slice(0, 30000);
 
       console.log("Final text length:", fullText.length);
 

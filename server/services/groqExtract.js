@@ -34,11 +34,100 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const EMPTY_EXTRACTION = Object.freeze({
+  invoice_number: null,
+  invoice_date: null,
+  vendor_name: null,
+  vendor_gstin: null,
+  buyer_name: null,
+  buyer_gstin: null,
+  hsn_sac_code: null,
+  taxable_amount: null,
+  gst_rate: null,
+  cgst_rate: null,
+  sgst_rate: null,
+  igst_rate: null,
+  cgst_amount: null,
+  sgst_amount: null,
+  igst_amount: null,
+  total_tax: null,
+  invoice_total: null,
+});
+
+function extractBalancedJson(text) {
+  const source = String(text ?? "").trim();
+  if (!source) return null;
+
+  const firstBrace = source.indexOf("{");
+  if (firstBrace === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = firstBrace; i < source.length; i += 1) {
+    const char = source[i];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      inString = true;
+    } else if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(firstBrace, i + 1).trim();
+      }
+    }
+  }
+
+  return null;
+}
+
 function parseModelJson(raw) {
-  let jsonStr = raw.trim();
-  const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) jsonStr = fence[1].trim();
-  return JSON.parse(jsonStr);
+  const source = String(raw ?? "").trim();
+  if (!source) {
+    return { ...EMPTY_EXTRACTION };
+  }
+
+  const normalizedSource = source
+    .replace(/```(?:json)?\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  const fence = source.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidates = [];
+  if (fence?.[1]) candidates.push(fence[1].trim());
+  candidates.push(normalizedSource);
+
+  const balanced = extractBalancedJson(normalizedSource);
+  if (balanced) candidates.push(balanced);
+
+  const objectCandidate = normalizedSource.match(/\{[\s\S]*\}/)?.[0];
+  if (objectCandidate) candidates.push(objectCandidate);
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+
+  return { ...EMPTY_EXTRACTION };
 }
 
 /**
@@ -62,7 +151,7 @@ export async function extractInvoiceWithGroq(fullText) {
   const cleanedText = fullText
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 120_000);
+    .slice(0, 30_000);
 
   const userContent = `INVOICE_TEXT:\n"""${cleanedText}"""`;
 

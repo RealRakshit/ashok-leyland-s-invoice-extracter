@@ -1,5 +1,4 @@
-groq key-rakshithinduja@gmail.com(LLM)
-mongodb-rakshithindujapics3@gmail.com simply connected normally
+
 ollama-qwen downloaded ollama and pulled qwen model in terminal(LLM)
 npm run dev for both client and server
 ocr-teseract
